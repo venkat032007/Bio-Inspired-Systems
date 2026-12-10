@@ -1,249 +1,175 @@
 
+import numpy as np
 import random
+import math
 
-# Grid size
-ROWS = 8
-COLS = 8
+# --------------------------------
+# 1. Agricultural field dimensions
+# --------------------------------
 
-# 0 = Free path, 1 = Obstacle
-grid = [[0 for _ in range(COLS)] for _ in range(ROWS)]
+FIELD_WIDTH = 100
+FIELD_HEIGHT = 100
 
-# Obstacles
-obstacles = [
-    (1, 2), (2, 2), (3, 2),
-    (4, 4), (5, 4), (6, 4)
-]
+GRID_SIZE = 11
 
-for r, c in obstacles:
-    grid[r][c] = 1
+# Groundwater suitability scores
+# Higher score = better location
+# These are SAMPLE values, not actual groundwater measurements.
 
-# Robot starting position and charging station
-start = (0, 0)
-charging_station = (7, 7)
+suitability = np.array([
+    [30, 35, 40, 45, 50, 55, 60, 65, 60, 55, 50],
+    [35, 40, 45, 50, 55, 60, 65, 70, 65, 60, 55],
+    [40, 45, 50, 55, 60, 65, 75, 80, 70, 65, 60],
+    [45, 50, 55, 60, 70, 75, 85, 90, 80, 70, 65],
+    [40, 50, 60, 70, 75, 80, 90, 95, 85, 75, 65],
+    [35, 45, 55, 65, 75, 85, 95, 98, 90, 80, 70],
+    [30, 40, 50, 60, 70, 80, 90, 95, 85, 75, 65],
+    [25, 35, 45, 55, 65, 75, 85, 90, 80, 70, 60],
+    [20, 30, 40, 50, 60, 70, 75, 80, 75, 65, 55],
+    [25, 35, 45, 55, 60, 65, 70, 75, 70, 60, 50],
+    [20, 30, 40, 50, 55, 60, 65, 70, 65, 55, 45]
+])
 
-# ACO parameters
-ants = 30
-iterations = 100
-alpha = 1.0
-beta = 2.0
-rho = 0.5
-Q = 100
+# --------------------------------
+# 2. Cuckoo Search parameters
+# --------------------------------
 
-# Initial pheromone
-pheromone = {}
+NUM_NESTS = 25
+MAX_ITERATIONS = 100
 
-# Possible movements
-moves = [
-    (-1, 0),  # Up
-    (1, 0),   # Down
-    (0, -1),  # Left
-    (0, 1)    # Right
-]
+PA = 0.25          # Probability of abandoning nests
+ALPHA = 0.01       # Step size
+BETA = 1.5         # Levy flight parameter
+
+# --------------------------------
+# 3. Fitness function
+# --------------------------------
+
+def fitness(position):
+
+    x, y = position
+
+    # Convert coordinates into grid indices
+    col = int(round(x / FIELD_WIDTH * (GRID_SIZE - 1)))
+    row = int(round(y / FIELD_HEIGHT * (GRID_SIZE - 1)))
+
+    col = max(0, min(col, GRID_SIZE - 1))
+    row = max(0, min(row, GRID_SIZE - 1))
+
+    # Return groundwater suitability
+    return suitability[row][col]
 
 
-# Check valid position
-def is_valid(pos):
-    r, c = pos
+# --------------------------------
+# 4. Levy flight calculation
+# --------------------------------
 
-    return (
-        0 <= r < ROWS and
-        0 <= c < COLS and
-        grid[r][c] == 0
+def levy_flight():
+
+    sigma = (
+        math.gamma(1 + BETA) *
+        math.sin(math.pi * BETA / 2) /
+        (
+            math.gamma((1 + BETA) / 2) *
+            BETA *
+            2 ** ((BETA - 1) / 2)
+        )
+    ) ** (1 / BETA)
+
+    u = np.random.normal(0, sigma, 2)
+    v = np.random.normal(0, 1, 2)
+
+    step = u / (np.abs(v) ** (1 / BETA))
+
+    return step
+
+
+# --------------------------------
+# 5. Initialize random nests
+# --------------------------------
+
+nests = np.random.uniform(
+    low=0,
+    high=100,
+    size=(NUM_NESTS, 2)
+)
+
+fitness_values = np.array([
+    fitness(nest) for nest in nests
+])
+
+best_index = np.argmax(fitness_values)
+
+best_nest = nests[best_index].copy()
+best_fitness = fitness_values[best_index]
+
+# --------------------------------
+# 6. Cuckoo Search Optimization
+# --------------------------------
+
+for iteration in range(MAX_ITERATIONS):
+
+    # Generate new solutions using Levy flight
+    for i in range(NUM_NESTS):
+
+        step = levy_flight()
+
+        new_nest = (
+            nests[i] +
+            ALPHA * step * (nests[i] - best_nest)
+        )
+
+        # Keep location inside field boundaries
+        new_nest = np.clip(new_nest, 0, 100)
+
+        new_fitness = fitness(new_nest)
+
+        # Replace random nest if new solution is better
+        j = random.randint(0, NUM_NESTS - 1)
+
+        if new_fitness > fitness_values[j]:
+
+            nests[j] = new_nest
+            fitness_values[j] = new_fitness
+
+    # Abandon poor nests
+    abandon_count = int(PA * NUM_NESTS)
+
+    worst_indices = np.argsort(fitness_values)[:abandon_count]
+
+    for j in worst_indices:
+
+        nests[j] = np.random.uniform(0, 100, 2)
+
+        fitness_values[j] = fitness(nests[j])
+
+    # Update best solution
+    best_index = np.argmax(fitness_values)
+
+    if fitness_values[best_index] > best_fitness:
+
+        best_fitness = fitness_values[best_index]
+        best_nest = nests[best_index].copy()
+
+    print(
+        "Iteration:", iteration + 1,
+        "Best Suitability:", best_fitness
     )
 
+# --------------------------------
+# 7. Display best borewell location
+# --------------------------------
 
-# Get neighboring positions
-def get_neighbors(pos, visited):
-    neighbors = []
+x, y = best_nest
 
-    for dr, dc in moves:
-        new_pos = (pos[0] + dr, pos[1] + dc)
+print("\n------ OPTIMIZATION RESULT ------")
 
-        if is_valid(new_pos) and new_pos not in visited:
-            neighbors.append(new_pos)
+print("Best Borewell Location:")
+print("X Coordinate:", round(x, 2), "meters")
+print("Y Coordinate:", round(y, 2), "meters")
 
-    return neighbors
+print("Groundwater Suitability Score:",
+      best_fitness, "/ 100")
 
-
-# Get edge pheromone
-def get_pheromone(a, b):
-    edge = tuple(sorted([a, b]))
-    return pheromone.get(edge, 1.0)
-
-
-# Heuristic: distance to charging station
-def heuristic(pos):
-    distance = (
-        abs(pos[0] - charging_station[0]) +
-        abs(pos[1] - charging_station[1])
-    )
-
-    return 1 / (distance + 1)
-
-
-# Select next position using ACO probability
-def select_next(current, neighbors):
-
-    weights = []
-
-    for neighbor in neighbors:
-        tau = get_pheromone(current, neighbor) ** alpha
-        eta = heuristic(neighbor) ** beta
-
-        weights.append(tau * eta)
-
-    return random.choices(
-        neighbors,
-        weights=weights,
-        k=1
-    )[0]
-
-
-# Ant constructs a path to charging station
-def construct_path():
-
-    current = start
-    path = [start]
-    visited = {start}
-
-    for _ in range(ROWS * COLS):
-
-        if current == charging_station:
-            return path
-
-        neighbors = get_neighbors(current, visited)
-
-        if not neighbors:
-            return None
-
-        next_pos = select_next(current, neighbors)
-
-        path.append(next_pos)
-        visited.add(next_pos)
-        current = next_pos
-
-    return None
-
-
-# Update pheromone values
-def update_pheromone(paths):
-
-    # Evaporation
-    for edge in pheromone:
-        pheromone[edge] *= (1 - rho)
-
-    # Deposit pheromone on successful paths
-    for path in paths:
-
-        if path is None:
-            continue
-
-        distance = len(path) - 1
-        deposit = Q / distance
-
-        for i in range(len(path) - 1):
-
-            edge = tuple(sorted([
-                path[i],
-                path[i + 1]
-            ]))
-
-            pheromone[edge] = (
-                pheromone.get(edge, 1.0) + deposit
-            )
-
-
-# Main ACO algorithm
-best_path = None
-best_distance = float('inf')
-
-for iteration in range(iterations):
-
-    paths = []
-
-    for ant in range(ants):
-
-        path = construct_path()
-        paths.append(path)
-
-        if path is not None:
-
-            distance = len(path) - 1
-
-            if distance < best_distance:
-                best_distance = distance
-                best_path = path
-
-    update_pheromone(paths)
-
-    if iteration % 10 == 0:
-        print("Iteration:", iteration,
-              "Best Distance:", best_distance)
-
-
-# Robot movement simulation
-if best_path is not None:
-
-    # Outbound journey
-    print("\n1. ROBOT MOVING TO CHARGING STATION")
-
-    for position in best_path:
-        print(position, end=" -> ")
-
-    print("\nRobot reached charging station!")
-
-    # Charging simulation
-    print("\n2. ROBOT CHARGING...")
-    battery = 100
-    print("Battery before charging:", battery, "%")
-
-    battery = 100
-    print("Battery after charging:", battery, "%")
-
-    # Return journey
-    return_path = best_path[::-1]
-
-    print("\n3. ROBOT RETURNING TO START")
-
-    for position in return_path:
-        print(position, end=" -> ")
-
-    print("\nRobot returned to original position!")
-
-    # Total distance
-    return_distance = len(return_path) - 1
-    total_distance = best_distance + return_distance
-
-    print("\n4. FINAL RESULT")
-    print("Distance to charger:", best_distance)
-    print("Distance returning:", return_distance)
-    print("Total round-trip distance:", total_distance)
-
-    # Display grid
-    print("\n5. ROBOT PATH")
-
-    for r in range(ROWS):
-
-        for c in range(COLS):
-
-            pos = (r, c)
-
-            if pos == start:
-                print("S", end=" ")
-
-            elif pos == charging_station:
-                print("C", end=" ")
-
-            elif grid[r][c] == 1:
-                print("#", end=" ")
-
-            elif pos in best_path:
-                print("*", end=" ")
-
-            else:
-                print(".", end=" ")
-
-        print()
-
-else:
-    print("No valid path to charging station found!")
+print("\nRecommended borewell installation location:")
+print("(", round(x, 2), ",", round(y, 2), ")")
